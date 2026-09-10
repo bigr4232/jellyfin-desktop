@@ -229,6 +229,7 @@
                     if (self.attachedPlayer) {
                         window.Events.off(self.attachedPlayer, 'playing');
                         window.Events.off(self.attachedPlayer, 'pause');
+                        window.Events.off(self.attachedPlayer, 'seeked');
                         window.Events.off(self.attachedPlayer, 'ratechange');
                         window.Events.off(self.attachedPlayer, 'timeupdate');
                     }
@@ -247,6 +248,11 @@
 
                         const rate = player.getPlaybackRate ? player.getPlaybackRate() : 1.0;
                         window.jmpNative.notifyRateChange(rate);
+                    });
+
+                    window.Events.on(player, 'seeked', () => {
+                        // Re-baseline drift tracking; Seeked reaches native via the state machine.
+                        self.resetPositionTracking();
                     });
 
                     window.Events.on(player, 'pause', () => {

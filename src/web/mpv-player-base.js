@@ -14,6 +14,7 @@
             this._muted = false;
             this._hasConnection = false;
             this._seeking = false;
+            this._buffering = false;
 
             this._currentSrc = null;
             this._currentPlayOptions = null;
@@ -23,6 +24,17 @@
                 onPlaying: null,
                 onTimeUpdate: null,
                 onSeeking: () => { this._seeking = true; },
+                onSeeked: () => { this._onSeekCompleted(); },
+                onBuffering: (buffering) => {
+                    this._buffering = buffering;
+                    if (buffering) {
+                        if (!this._paused) this.events.trigger(this, 'waiting');
+                    } else if (!this._paused && this._started) {
+                        // waiting starts SyncPlay's buffering debounce, playing
+                        // clears it. Skipped before start: Started fires playing.
+                        this._emitPlaying();
+                    }
+                },
                 onEnded: () => { this.onEndedInternal(); },
                 onPause: () => {
                     this._paused = true;
@@ -46,6 +58,8 @@
             p.playing.connect(this.handlers.onPlaying);
             p.positionUpdate.connect(this.handlers.onTimeUpdate);
             p.seeking.connect(this.handlers.onSeeking);
+            p.seeked.connect(this.handlers.onSeeked);
+            p.buffering.connect(this.handlers.onBuffering);
             p.finished.connect(this.handlers.onEnded);
             p.updateDuration.connect(this.handlers.onDuration);
             p.error.connect(this.handlers.onError);
@@ -59,6 +73,8 @@
             p.playing.disconnect(this.handlers.onPlaying);
             p.positionUpdate.disconnect(this.handlers.onTimeUpdate);
             p.seeking.disconnect(this.handlers.onSeeking);
+            p.seeked.disconnect(this.handlers.onSeeked);
+            p.buffering.disconnect(this.handlers.onBuffering);
             p.finished.disconnect(this.handlers.onEnded);
             p.updateDuration.disconnect(this.handlers.onDuration);
             p.error.disconnect(this.handlers.onError);
@@ -129,6 +145,14 @@
                     externalSubUrl,
                     resolve);
             });
+        }
+
+        // Seek completion: report seeked, then re-emit playing so SyncPlay
+        // reports Ready; while stalled, onBuffering(false) emits it instead.
+        _onSeekCompleted() {
+            this._seeking = false;
+            this.events.trigger(this, 'seeked');
+            if (!this._paused && !this._buffering) this._emitPlaying();
         }
 
         // Shared tail of onPlaying: clear paused flag (firing unpause if needed) and emit playing.

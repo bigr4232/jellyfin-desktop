@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 
 use crate::exec_js::call as call_exec_js;
-use crate::types::{PlaybackEvent, PlaybackEventKind};
+use crate::types::{PlaybackEvent, PlaybackEventKind, PlaybackPhase};
 
 #[derive(Serialize)]
 struct BufferedRange {
@@ -61,6 +61,9 @@ pub(crate) fn deliver(ev: &PlaybackEvent) {
         PlaybackEventKind::SeekingChanged => {
             if ev.flag {
                 call_exec_js("window._nativeEmit('seeking')");
+            } else if matches!(snap.phase, PlaybackPhase::Playing | PlaybackPhase::Paused) {
+                // Seek completed; JS re-emits playing so SyncPlay reports Ready.
+                call_exec_js("window._nativeEmit('seeked')");
             }
         }
         PlaybackEventKind::TrackLoaded => {
@@ -108,13 +111,90 @@ pub(crate) fn deliver(ev: &PlaybackEvent) {
             let json = jfn_js_json::to_js_json(&ranges).unwrap_or_else(|| "[]".to_string());
             call_exec_js(&format!("window._nativeUpdateBufferedRanges({json})"));
         }
-        PlaybackEventKind::BufferingChanged
-        | PlaybackEventKind::MediaTypeChanged
+        PlaybackEventKind::BufferingChanged => {
+            // Real stalls surface as `waiting` in JS; SyncPlay reports Buffering.
+            call_exec_js(&format!("window._nativeEmit('buffering',{})", ev.flag));
+        }
+        PlaybackEventKind::MediaTypeChanged
         | PlaybackEventKind::MetadataChanged
         | PlaybackEventKind::ArtworkChanged
         | PlaybackEventKind::QueueCapsChanged
         | PlaybackEventKind::Seeked => {
             // Not surfaced via this sink. JS already owns metadata.
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_js::jfn_playback_set_web_exec_js_handler;
+    use std::ffi::CStr;
+    use std::os::raw::c_char;
+
+    // parking_lot::Mutex (parent import): lock() without a Result.
+    static CAPTURED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    extern "C" fn capture(js: *const c_char) {
+        let s = unsafe { CStr::from_ptr(js) }.to_string_lossy().into_owned();
+        CAPTURED.lock().push(s);
+    }
+
+    fn ev(kind: PlaybackEventKind, flag: bool, phase: PlaybackPhase) -> PlaybackEvent {
+        let mut e = PlaybackEvent::new(kind);
+        e.flag = flag;
+        e.snapshot.phase = phase;
+        e
+    }
+
+    #[test]
+    fn seek_completion_and_buffering_surface_to_js() {
+        jfn_playback_set_web_exec_js_handler(Some(capture));
+        CAPTURED.lock().clear();
+
+        deliver(&ev(
+            PlaybackEventKind::SeekingChanged,
+            true,
+            PlaybackPhase::Playing,
+        ));
+        deliver(&ev(
+            PlaybackEventKind::SeekingChanged,
+            false,
+            PlaybackPhase::Playing,
+        ));
+        deliver(&ev(
+            PlaybackEventKind::SeekingChanged,
+            false,
+            PlaybackPhase::Paused,
+        ));
+        // EOF force-clear (phase already Stopped) must not report a seeked.
+        deliver(&ev(
+            PlaybackEventKind::SeekingChanged,
+            false,
+            PlaybackPhase::Stopped,
+        ));
+        deliver(&ev(
+            PlaybackEventKind::BufferingChanged,
+            true,
+            PlaybackPhase::Playing,
+        ));
+        deliver(&ev(
+            PlaybackEventKind::BufferingChanged,
+            false,
+            PlaybackPhase::Playing,
+        ));
+
+        jfn_playback_set_web_exec_js_handler(None);
+        let captured: Vec<String> = CAPTURED.lock().iter().cloned().collect();
+        assert_eq!(
+            captured,
+            vec![
+                "window._nativeEmit('seeking')",
+                "window._nativeEmit('seeked')",
+                "window._nativeEmit('seeked')",
+                "window._nativeEmit('buffering',true)",
+                "window._nativeEmit('buffering',false)",
+            ]
+        );
     }
 }

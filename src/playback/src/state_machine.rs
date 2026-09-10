@@ -169,7 +169,12 @@ impl PlaybackStateMachine {
         self.s.seeking = seeking;
         let mut e = PlaybackEvent::new(PlaybackEventKind::SeekingChanged);
         e.flag = seeking;
-        vec![e]
+        let mut out = vec![e];
+        if !seeking {
+            // Seeking cleared here (position not yet landed) is also completion.
+            out.push(PlaybackEvent::new(PlaybackEventKind::Seeked));
+        }
+        out
     }
 
     pub fn on_paused_for_cache(&mut self, pfc: bool) -> Vec<PlaybackEvent> {
@@ -217,6 +222,11 @@ impl PlaybackStateMachine {
             let mut e = PlaybackEvent::new(PlaybackEventKind::SeekingChanged);
             e.flag = false;
             out.push(e);
+            // Position landing during a seek completes it; report Seeked so
+            // media sessions see every seek.
+            if is_active_phase(self.s.phase) {
+                out.push(PlaybackEvent::new(PlaybackEventKind::Seeked));
+            }
         }
         out.push(PlaybackEvent::new(PlaybackEventKind::PositionChanged));
         out
@@ -751,6 +761,47 @@ mod tests {
             out.iter()
                 .any(|e| e.kind == PlaybackEventKind::SeekingChanged && !e.flag)
         );
+    }
+
+    fn count(events: &[PlaybackEvent], kind: PlaybackEventKind) -> usize {
+        events.iter().filter(|e| e.kind == kind).count()
+    }
+
+    #[test]
+    fn position_landing_during_seek_emits_single_seeked() {
+        let mut sm = PlaybackStateMachine::new();
+        sm.on_file_loaded();
+        sm.on_pause_changed(false);
+        sm.on_seeking_changed(true);
+        // Position lands first: completion is reported here.
+        let out = sm.on_position(1_000_000);
+        assert_eq!(count(&out, PlaybackEventKind::Seeked), 1);
+        // The later seeking=false observe is a no-op (already cleared).
+        let out = sm.on_seeking_changed(false);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn seeking_false_before_position_emits_single_seeked() {
+        let mut sm = PlaybackStateMachine::new();
+        sm.on_file_loaded();
+        sm.on_pause_changed(false);
+        sm.on_seeking_changed(true);
+        // Seeking clears first: completion is reported here.
+        let out = sm.on_seeking_changed(false);
+        assert_eq!(count(&out, PlaybackEventKind::Seeked), 1);
+        // The later position update reports no second seek.
+        let out = sm.on_position(1_000_000);
+        assert_eq!(count(&out, PlaybackEventKind::Seeked), 0);
+    }
+
+    #[test]
+    fn plain_position_update_emits_no_seeked() {
+        let mut sm = PlaybackStateMachine::new();
+        sm.on_file_loaded();
+        sm.on_pause_changed(false);
+        let out = sm.on_position(1_000_000);
+        assert_eq!(count(&out, PlaybackEventKind::Seeked), 0);
     }
 
     #[test]

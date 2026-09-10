@@ -190,6 +190,7 @@
             error: createSignal('error'),
             buffering: createSignal('buffering'),
             seeking: createSignal('seeking'),
+            seeked: createSignal('seeked'),
             positionUpdate: createSignal('positionUpdate'),
             updateDuration: createSignal('updateDuration'),
             stateChanged: createSignal('stateChanged'),
